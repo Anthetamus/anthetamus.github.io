@@ -1,0 +1,999 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style></head><body>
+<title>Face Unwrapper</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: preview and controls side by side, then one wide dark plate that holds the scan as it grows. */
+:root {
+  --bg: #eceff2;
+  --surface: #f8f9fb;
+  --surface-2: #e1e6ea;
+  --fg: #14181c;
+  --muted: #56616c;
+  --line: #cdd4db;
+  --accent: #0a7f64;
+  --on-accent: #ffffff;
+  --scan: #3ddbb0;
+  --rec: #b42318;
+  --focus: #0a7f64;
+  --plate: #12171c;
+  --plate-fg: #e8edf1;
+  --plate-muted: #98a4af;
+  --plate-line: #2b343c;
+  --canvas-empty: #1a2128;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1215;
+    --surface: #161b20;
+    --surface-2: #1f262c;
+    --fg: #e7ecef;
+    --muted: #93a0ab;
+    --line: #2a323a;
+    --accent: #3ddbb0;
+    --on-accent: #05221a;
+    --rec: #ff8b80;
+    --focus: #3ddbb0;
+    --plate: #090c0f;
+    --plate-fg: #e8edf1;
+    --plate-muted: #8f9ca7;
+    --plate-line: #252d34;
+    --canvas-empty: #141a1f;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1215;
+  --surface: #161b20;
+  --surface-2: #1f262c;
+  --fg: #e7ecef;
+  --muted: #93a0ab;
+  --line: #2a323a;
+  --accent: #3ddbb0;
+  --on-accent: #05221a;
+  --rec: #ff8b80;
+  --focus: #3ddbb0;
+  --plate: #090c0f;
+  --plate-fg: #e8edf1;
+  --plate-muted: #8f9ca7;
+  --plate-line: #252d34;
+  --canvas-empty: #141a1f;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 15px/1.55 var(--font-body);
+  padding-block: 32px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  -webkit-text-size-adjust: 100%;
+}
+.wrap { max-width: 1120px; margin-inline: auto; display: grid; gap: 28px; min-width: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Header */
+.eyebrow { margin: 0 0 12px; font: 500 .75rem/1 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+h1 { margin: 0 0 14px; font: 600 clamp(2rem, 5.5vw, 3.4rem)/1.02 var(--font-display); letter-spacing: -.02em; text-wrap: balance; }
+.lede { margin: 0; max-width: 62ch; color: var(--muted); font-size: 1.0625rem; }
+
+/* Workbench */
+.workbench { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+@media (max-width: 860px) { .workbench { grid-template-columns: minmax(0, 1fr); } }
+.preview { min-width: 0; }
+.frame {
+  position: relative;
+  width: min(100%, calc(58vh * var(--ar, 1.3333)));
+  aspect-ratio: var(--ar, 1.3333);
+  margin-inline: auto;
+  background: var(--plate);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.frame.drag { outline: 3px dashed var(--scan); outline-offset: -6px; }
+.frame video, .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--plate-muted); }
+.slit {
+  position: absolute; top: 0; bottom: 0; left: calc(var(--slit, .5) * 100%);
+  width: 2px; margin-left: -1px; background: var(--scan);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / .45), 0 0 14px var(--scan);
+  pointer-events: none;
+}
+.frame-tag {
+  position: absolute; top: 10px; left: 10px; margin: 0; padding: 4px 8px; border-radius: 6px;
+  background: rgb(0 0 0 / .6); color: #fff; font: 500 .72rem/1.2 var(--font-mono); letter-spacing: .02em; pointer-events: none;
+}
+.countdown {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  font: 600 clamp(4rem, 16vw, 9rem)/1 var(--font-display); color: #fff; background: rgb(0 0 0 / .45); text-shadow: 0 2px 24px rgb(0 0 0 / .6);
+}
+.cap { margin: 10px 0 0; color: var(--muted); font-size: .85rem; text-align: center; overflow-wrap: anywhere; }
+
+/* Controls */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; min-width: 0; }
+.controls { display: flex; flex-direction: column; gap: 18px; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 0; min-width: 0; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.seg label { position: relative; padding: 8px 10px; border-radius: 7px; text-align: center; font-weight: 600; color: var(--muted); cursor: pointer; }
+.seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.seg label:has(input:checked) { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / .14); }
+.seg label:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 1px; }
+.seg label:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 0 18px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--fg); font: 600 .9375rem/1 var(--font-body); cursor: pointer; text-align: center;
+}
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:focus-visible, .btn:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.btn:disabled, .btn.is-disabled { opacity: .45; cursor: not-allowed; filter: none; }
+.only-touch { display: none; }
+@media (pointer: coarse) { .only-touch { display: inline-flex; } }
+.hint { margin: 10px 0 0; color: var(--muted); font-size: .85rem; }
+.field { display: grid; gap: 8px; }
+.field-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.field label { font-weight: 600; font-size: .875rem; }
+.field output { font: 500 .85rem var(--font-mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; min-height: 24px; }
+select { min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit; max-width: 100%; }
+select:focus-visible, input[type="range"]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.meter { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.meter > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .12s linear; }
+.status { margin: 0; min-height: 3em; color: var(--muted); font-size: .9rem; }
+.status[data-kind="error"] { color: var(--rec); }
+
+/* Result plate */
+.plate { background: var(--plate); color: var(--plate-fg); border-radius: 14px; padding: 20px; display: grid; gap: 18px; min-width: 0; }
+.plate-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.plate h2 { margin: 0; font: 600 1.25rem/1.2 var(--font-display); letter-spacing: -.01em; }
+.plate-note { margin: 0; color: var(--plate-muted); font-size: .875rem; }
+.out-wrap { display: grid; justify-items: center; min-width: 0; }
+#out { display: block; max-width: 100%; max-height: 78vh; width: auto; height: auto; border-radius: 4px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px 24px; margin: 0; }
+.stats div { min-width: 0; }
+.stats dt { margin: 0 0 2px; font: 500 .68rem/1.2 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--plate-muted); }
+.stats dd { margin: 0; font: 500 1.05rem/1.3 var(--font-mono); font-variant-numeric: tabular-nums; }
+.plate .btn { background: transparent; color: var(--plate-fg); border-color: var(--plate-line); }
+.plate .btn:hover { border-color: var(--plate-muted); }
+.plate .btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; cursor: pointer; font-weight: 500; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+.check:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+#fallback { margin: 0; display: grid; gap: 8px; justify-items: center; }
+#fallback img { max-width: 100%; max-height: 60vh; height: auto; border-radius: 4px; }
+#fallback figcaption { color: var(--plate-muted); font-size: .85rem; }
+
+/* Notes */
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 22px 32px; padding-top: 28px; border-top: 1px solid var(--line); }
+.notes h3 { margin: 0 0 6px; font: 600 1rem/1.3 var(--font-display); }
+.notes p { margin: 0; max-width: 46ch; color: var(--muted); font-size: .9rem; }
+.donate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px; }
+.donate h2 { margin: 0 0 4px; font: 600 1.125rem/1.3 var(--font-display); }
+.donate p { margin: 0; max-width: 52ch; color: var(--muted); font-size: .9rem; }
+a.btn { text-decoration: none; }
+.foot { margin: 0; max-width: 74ch; color: var(--muted); font-size: .85rem; }
+.foot a { color: var(--fg); text-underline-offset: 3px; }
+.foot a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) { .meter > i { transition: none; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <p class="eyebrow">Slit scan</p>
+    <h1>Face Unwrapper</h1>
+    <p class="lede">Spin slowly in front of a camera. Every video frame contributes its centre column of pixels, and the columns line up side by side into one flat picture of your whole head.</p>
+  </header>
+
+  <div class="workbench">
+    <section class="preview" aria-label="Video preview">
+      <div class="frame" id="frame">
+        <video id="video" playsinline muted preload="auto" hidden></video>
+        <canvas id="demoCanvas" width="480" height="360" hidden></canvas>
+        <div class="empty" id="empty">Choose a video to see it here.</div>
+        <div class="slit" aria-hidden="true"></div>
+        <p class="frame-tag" id="slitTag">Slit 50%</p>
+        <div class="countdown" id="countdown" hidden aria-hidden="true"></div>
+      </div>
+      <p class="cap" id="srcCap"></p>
+    </section>
+
+    <section class="card controls" aria-label="Scan controls">
+      <fieldset class="seg" id="modeSeg" hidden>
+        <legend class="sr-only">Source</legend>
+        <label><input type="radio" name="mode" value="file" checked><span>Video file</span></label>
+        <label><input type="radio" name="mode" value="camera"><span>Live camera</span></label>
+      </fieldset>
+
+      <div id="filePanel">
+        <div class="btn-row">
+          <label class="btn only-touch"><input class="sr-only" id="recordInput" type="file" accept="video/*" capture="user">Record a video</label>
+          <label class="btn"><input class="sr-only" id="fileInput" type="file" accept="video/*">Choose a video</label>
+        </div>
+        <p class="hint">Or drop a video file onto the preview. The video stays on your device.</p>
+        <p class="hint" id="camNote" hidden>Live camera is not available in this view, so scan a video you recorded.</p>
+      </div>
+
+      <div id="camPanel" hidden>
+        <div class="btn-row"><button class="btn" id="camBtn" type="button">Turn on camera</button></div>
+        <p class="hint">Sit on a swivel chair, start recording, then turn slowly through a full circle.</p>
+      </div>
+
+      <div class="field">
+        <div class="field-head"><label for="slit">Slit position</label><output id="slitOut" for="slit">50%</output></div>
+        <input id="slit" type="range" min="0" max="100" step="0.5" value="50">
+      </div>
+
+      <div class="field" id="speedField">
+        <label for="speed">Playback speed while scanning</label>
+        <select id="speed">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1× (recommended)</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+
+      <div class="btn-row"><button class="btn primary" id="scanBtn" type="button" disabled>Scan video</button></div>
+      <div class="meter" id="meter" role="progressbar" aria-label="Scan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar"></i></div>
+      <p class="status" id="status" role="status"></p>
+    </section>
+  </div>
+
+  <section class="plate" aria-label="Result">
+    <div class="plate-head">
+      <h2>Unwrapped result</h2>
+      <p class="plate-note" id="resultNote"></p>
+    </div>
+    <div class="out-wrap"><canvas id="out" width="1000" height="360" aria-label="Unwrapped scan"></canvas></div>
+    <dl class="stats">
+      <div><dt>Columns</dt><dd id="stCols">0</dd></div>
+      <div><dt>Image size</dt><dd id="stSize">–</dd></div>
+      <div><dt>Scan time</dt><dd id="stTime">0.0 s</dd></div>
+      <div><dt>Repeated columns</dt><dd id="stRep">0</dd></div>
+    </dl>
+    <div class="btn-row">
+      <button class="btn primary" id="saveBtn" type="button" hidden>Save PNG</button>
+      <label class="check"><input type="checkbox" id="mirror"><span>Flip left to right</span></label>
+      <button class="btn" id="demoBtn" type="button">Replay demo</button>
+    </div>
+    <figure id="fallback" hidden>
+      <img id="fallbackImg" alt="Your unwrapped scan">
+      <figcaption>Press and hold the image (right-click on a computer) to save it.</figcaption>
+    </figure>
+  </section>
+
+  <section class="notes" aria-label="Shooting notes">
+    <div><h3>Frames become pixels</h3><p>Each frame adds one column, so about 1,000 frames gives a usable image: roughly 17 s of video at 60 fps, or 33 s at 30 fps.</p></div>
+    <div><h3>Turn at a steady speed</h3><p>A wobbly spin stretches and squashes parts of the face. Keep your head over the axis of the chair and turn slowly.</p></div>
+    <div><h3>Keep the light constant</h3><p>Whatever crosses the slit gets scanned, so use even lighting and a plain background behind you.</p></div>
+    <div><h3>Move the slit if you are off centre</h3><p>The centre column is the default. Slide it left or right if your face sits to one side of the frame.</p></div>
+    <div><h3>Direction sets the orientation</h3><p>Turn the other way, or use Flip left to right, if the face comes out mirrored.</p></div>
+    <div><h3>High frame rate files</h3><p>If the page reports repeated columns, scan at 0.5× so the browser can keep up with every frame.</p></div>
+  </section>
+
+  <section class="card donate" aria-labelledby="donate-h">
+    <div>
+      <h2 id="donate-h">Donate</h2>
+      <p>Face Unwrapper is free to use. If it was useful, you can chip in on Ko-fi.</p>
+    </div>
+    <a class="btn primary" href="https://ko-fi.com/anthetamus" target="_blank" rel="noopener">Donate on Ko-fi</a>
+  </section>
+
+  <p class="foot">Method from William Osman's <a href="https://osmanarchive.github.io/williamosman.com/2017/12/how-i-skinned-my-face.html" target="_blank" rel="noopener">How I Skinned My Face</a> (2017): crop the centre column of every frame and paste the columns side by side. His version runs FFmpeg and Python's PIL. This page does the same in the browser, and your video never leaves your device.</p>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const MAX_COLS = 8000;     // hard ceiling on image width
+  const MAX_AREA = 12e6;     // pixels, keeps phone browsers happy
+  const TARGET_COLS = 1000;  // the guide width from the original post
+  const DEMO_FRAMES = 900;
+
+  const $ = (id) => document.getElementById(id);
+  const ids = ['frame', 'video', 'demoCanvas', 'empty', 'slitTag', 'countdown', 'srcCap', 'modeSeg', 'filePanel', 'camPanel',
+    'fileInput', 'recordInput', 'camNote', 'camBtn', 'slit', 'slitOut', 'speedField', 'speed', 'scanBtn', 'meter', 'bar',
+    'status', 'resultNote', 'out', 'stCols', 'stSize', 'stTime', 'stRep', 'saveBtn', 'mirror', 'demoBtn', 'fallback', 'fallbackImg'];
+  const el = {};
+  ids.forEach((id) => { el[id] = $(id); });
+
+  const video = el.video;
+  const octx = el.out.getContext('2d');
+  const framed = window.self !== window.top;
+  let downloads = null;
+  let paintQueued = false;
+  let demoTex = null;
+  let fallbackUrl = null;
+
+  const state = {
+    mode: 'file',
+    hasVideo: false,
+    camOn: false,
+    stream: null,
+    url: null,
+    fileName: '',
+    demoReady: false,
+    demoRun: false,
+    showing: 'none',
+    phase: 'idle',   // idle | countdown | scanning
+    kind: 'none',    // none | demo | scan
+    token: 0,
+    slit: 0.5,
+    speed: 1,
+    mirror: false,
+    n: 0, h: 0, cap: 0, repeated: 0, t0: 0, elapsed: 0,
+    strip: document.createElement('canvas'),
+    sctx: null
+  };
+
+  const tok = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  const setStatus = (msg, kind) => { el.status.textContent = msg || ''; el.status.dataset.kind = kind || ''; };
+
+  function cameraAllowed() {
+    const md = navigator.mediaDevices;
+    if (!md || typeof md.getUserMedia !== 'function') return false;
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    if (policy && typeof policy.allowsFeature === 'function') {
+      try { return policy.allowsFeature('camera'); } catch (e) { /* fall through */ }
+    }
+    return !framed;
+  }
+  const camOK = cameraAllowed();
+
+  /* ---------- source preview ---------- */
+
+  function sourceSize() {
+    if (state.showing === 'demo') return { w: el.demoCanvas.width, h: el.demoCanvas.height };
+    if (state.showing === 'video' && video.videoWidth) return { w: video.videoWidth, h: video.videoHeight };
+    return { w: 0, h: 0 };
+  }
+
+  function updateSlitUi() {
+    const pct = (state.slit * 100).toFixed(1).replace(/\.0$/, '');
+    const s = sourceSize();
+    const px = s.w ? ' · x ' + Math.round(state.slit * (s.w - 1)) + ' px' : '';
+    el.frame.style.setProperty('--slit', String(state.slit));
+    el.slitTag.textContent = 'Slit ' + pct + '%' + px;
+    el.slitOut.textContent = pct + '%';
+  }
+
+  function updateCaption() {
+    let t;
+    if (state.showing === 'video') {
+      const s = sourceSize();
+      if (state.mode === 'camera') {
+        t = 'Camera · ' + s.w + '×' + s.h;
+      } else {
+        const d = isFinite(video.duration) ? ' · ' + video.duration.toFixed(1) + ' s' : '';
+        t = state.fileName + ' · ' + s.w + '×' + s.h + d;
+      }
+    } else if (state.showing === 'demo') {
+      t = 'Demo source: a cylinder turning once, wrapped in a flat face map with a degree ruler.';
+    } else {
+      t = 'No video loaded.';
+    }
+    el.srcCap.textContent = t;
+  }
+
+  function refreshSource() {
+    const vid = (state.mode === 'file' && state.hasVideo) || (state.mode === 'camera' && state.camOn);
+    const demo = !vid && state.demoReady;
+    state.showing = vid ? 'video' : (demo ? 'demo' : 'none');
+    video.hidden = !vid;
+    el.demoCanvas.hidden = !demo;
+    el.empty.hidden = vid || demo;
+    const s = sourceSize();
+    if (s.w && s.h) el.frame.style.setProperty('--ar', (s.w / s.h).toFixed(4));
+    updateSlitUi();
+    updateCaption();
+  }
+
+  /* ---------- controls ---------- */
+
+  function setUi() {
+    const busy = state.phase !== 'idle' || state.demoRun;
+    const scanning = state.phase === 'scanning';
+    el.modeSeg.hidden = !camOK;
+    el.camNote.hidden = camOK;
+    el.filePanel.hidden = state.mode !== 'file';
+    el.camPanel.hidden = state.mode !== 'camera';
+    el.speedField.hidden = state.mode !== 'file';
+    [el.fileInput, el.recordInput].forEach((input) => {
+      input.disabled = busy;
+      input.parentElement.classList.toggle('is-disabled', busy);
+    });
+    document.querySelectorAll('input[name="mode"]').forEach((r) => { r.disabled = busy; });
+    el.camBtn.textContent = state.camOn ? 'Turn off camera' : 'Turn on camera';
+    el.camBtn.disabled = busy;
+    el.slit.disabled = busy;
+    el.speed.disabled = busy;
+
+    const ready = state.mode === 'file' ? state.hasVideo : state.camOn;
+    let label;
+    if (state.phase === 'countdown') label = 'Cancel';
+    else if (scanning) label = state.mode === 'camera' ? 'Stop recording' : 'Stop';
+    else label = state.mode === 'camera' ? 'Start recording' : 'Scan video';
+    el.scanBtn.textContent = label;
+    el.scanBtn.disabled = state.demoRun || (state.phase === 'idle' && !ready);
+    el.demoBtn.disabled = busy;
+    el.saveBtn.hidden = !(state.kind === 'scan' && state.phase === 'idle' && state.n > 1);
+
+    if (state.kind === 'demo') el.resultNote.textContent = 'Demo scan. Your own scan replaces it.';
+    else if (state.kind === 'scan') el.resultNote.textContent = scanning ? 'Scanning…' : 'Your scan';
+    else el.resultNote.textContent = '';
+  }
+
+  function setMeter(frac) {
+    const pct = Math.max(0, Math.min(1, frac || 0)) * 100;
+    el.bar.style.width = pct.toFixed(1) + '%';
+    el.meter.setAttribute('aria-valuenow', String(Math.round(pct)));
+  }
+
+  /* ---------- strip + painting ---------- */
+
+  function prepareStrip(h) {
+    const cap = Math.max(200, Math.min(MAX_COLS, Math.floor(MAX_AREA / h)));
+    const s = state.strip;
+    if (s.width !== cap || s.height !== h) { s.width = cap; s.height = h; }
+    state.sctx = s.getContext('2d');
+    state.sctx.clearRect(0, 0, cap, h);
+    state.cap = cap;
+    state.h = h;
+    state.n = 0;
+  }
+
+  // Copies one centre column of `src` into the strip. Returns false when the strip is full.
+  function addColumn(src, srcW, srcH, missed) {
+    const s = state;
+    if (s.n > 0) {
+      for (let i = 0; i < missed && s.n < s.cap; i++) {
+        s.sctx.drawImage(s.strip, s.n - 1, 0, 1, s.h, s.n, 0, 1, s.h);
+        s.n++;
+        s.repeated++;
+      }
+    }
+    if (s.n >= s.cap) return false;
+    const sx = Math.max(0, Math.min(srcW - 1, Math.round(s.slit * (srcW - 1))));
+    s.sctx.drawImage(src, sx, 0, 1, srcH, s.n, 0, 1, s.h);
+    s.n++;
+    return s.n < s.cap;
+  }
+
+  function renderStats() {
+    const s = state;
+    const scanning = s.phase === 'scanning' || s.demoRun;
+    const ms = scanning ? performance.now() - s.t0 : s.elapsed;
+    el.stCols.textContent = s.n.toLocaleString('en-US');
+    el.stSize.textContent = s.h && s.n ? s.n.toLocaleString('en-US') + ' × ' + s.h : '–';
+    el.stTime.textContent = (ms / 1000).toFixed(1) + ' s';
+    el.stRep.textContent = String(s.repeated);
+    let frac = 0;
+    if (scanning) {
+      if (s.kind === 'demo') frac = s.n / DEMO_FRAMES;
+      else if (s.mode === 'camera') frac = s.n / TARGET_COLS;
+      else if (isFinite(video.duration) && video.duration > 0) frac = video.currentTime / video.duration;
+    } else if (s.n > 1) {
+      frac = 1;
+    }
+    setMeter(frac);
+  }
+
+  function paint() {
+    const s = state;
+    if (!s.h) return;
+    const n = s.n;
+    const w = s.phase === 'scanning' || s.demoRun ? Math.max(n, TARGET_COLS) : Math.max(n, 1);
+    if (el.out.width !== w || el.out.height !== s.h) { el.out.width = w; el.out.height = s.h; }
+    octx.save();
+    if (s.mirror) { octx.translate(w, 0); octx.scale(-1, 1); }
+    octx.fillStyle = tok('--canvas-empty', '#1a2128');
+    octx.fillRect(0, 0, w, s.h);
+    if (n > 0) octx.drawImage(s.strip, 0, 0, n, s.h, 0, 0, n, s.h);
+    if (s.phase === 'scanning' || s.demoRun) {
+      octx.fillStyle = tok('--scan', '#3ddbb0');
+      octx.fillRect(Math.min(n, w - 2), 0, 2, s.h);
+    }
+    octx.restore();
+    renderStats();
+  }
+
+  function queuePaint() {
+    if (paintQueued) return;
+    paintQueued = true;
+    requestAnimationFrame(() => { paintQueued = false; paint(); });
+  }
+
+  /* ---------- scanning ---------- */
+
+  function beginScan(h) {
+    prepareStrip(h);
+    state.phase = 'scanning';
+    state.kind = 'scan';
+    state.repeated = 0;
+    state.t0 = performance.now();
+    state.elapsed = 0;
+    el.fallback.hidden = true;
+    setUi();
+    queuePaint();
+  }
+
+  function finishScan(reason) {
+    if (state.phase !== 'scanning' && !state.demoRun) return;
+    const wasDemo = state.demoRun;
+    state.token++;
+    state.phase = 'idle';
+    state.demoRun = false;
+    state.elapsed = performance.now() - state.t0;
+    if (!wasDemo && state.mode === 'file') video.pause();
+    if (wasDemo) {
+      setStatus(reason === 'initial' ? 'Showing a demo scan. Choose a video to make your own.' : 'Demo finished. Choose a video to make your own scan.');
+    } else if (state.n < 2) {
+      setStatus('No frames were captured. Check the video and try again.', 'error');
+    } else {
+      let msg = reason === 'limit'
+        ? 'Stopped at the ' + state.cap.toLocaleString('en-US') + ' column limit.'
+        : 'Done. Your image is ' + state.n.toLocaleString('en-US') + ' × ' + state.h + ' px.';
+      if (state.repeated > 0) msg += ' ' + state.repeated + ' skipped frames were filled by repeating the previous column.';
+      if (state.n < 600) msg += ' That is a narrow scan. About 1,000 frames gives a fuller image.';
+      setStatus(msg);
+    }
+    paint();
+    setUi();
+  }
+
+  function failScan(message) {
+    state.token++;
+    state.phase = 'idle';
+    state.demoRun = false;
+    video.pause();
+    setStatus(message, 'error');
+    paint();
+    setUi();
+  }
+
+  // Calls cb(meta) once for every new video frame until the token changes.
+  function onFrames(v, token, cb) {
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const step = (now, meta) => {
+        if (token !== state.token) return;
+        cb(meta);
+        if (token === state.token) v.requestVideoFrameCallback(step);
+      };
+      v.requestVideoFrameCallback(step);
+    } else {
+      let last = -1;
+      const step = () => {
+        if (token !== state.token) return;
+        if (v.currentTime !== last) { last = v.currentTime; cb(null); }
+        if (token === state.token) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+  }
+
+  function makeFrameHandler(v) {
+    let lastPresented = null;
+    return (meta) => {
+      let missed = 0;
+      if (meta && typeof meta.presentedFrames === 'number') {
+        if (lastPresented !== null) missed = Math.max(0, Math.min(meta.presentedFrames - lastPresented - 1, 8));
+        lastPresented = meta.presentedFrames;
+      }
+      const more = addColumn(v, v.videoWidth, v.videoHeight, missed);
+      queuePaint();
+      if (!more) finishScan('limit');
+    };
+  }
+
+  function seekToStart() {
+    return new Promise((resolve) => {
+      let timer = null;
+      const done = () => { video.removeEventListener('seeked', done); clearTimeout(timer); resolve(); };
+      timer = setTimeout(done, 2000);
+      video.addEventListener('seeked', done);
+      video.currentTime = 0;
+    });
+  }
+
+  async function startFileScan() {
+    if (!state.hasVideo || state.phase !== 'idle' || !video.videoHeight) return;
+    const token = ++state.token;
+    beginScan(video.videoHeight);
+    setStatus('Scanning. Keep this tab visible until it finishes.');
+    try {
+      video.pause();
+      if (video.currentTime > 0.01) await seekToStart();
+      if (token !== state.token) return;
+      video.playbackRate = state.speed;
+      onFrames(video, token, makeFrameHandler(video));
+      await video.play();
+    } catch (err) {
+      if (token === state.token) failScan('The video could not be played. Try an MP4 (H.264) or WebM file.');
+    }
+  }
+
+  async function startCameraScan() {
+    if (!state.camOn || state.phase !== 'idle' || !video.videoHeight) return;
+    const token = ++state.token;
+    state.phase = 'countdown';
+    setUi();
+    setStatus('Get ready to turn slowly in a full circle.');
+    el.countdown.hidden = false;
+    for (let c = 3; c > 0; c--) {
+      el.countdown.textContent = String(c);
+      await sleep(1000);
+      if (token !== state.token) { el.countdown.hidden = true; return; }
+    }
+    el.countdown.hidden = true;
+    beginScan(video.videoHeight);
+    setStatus('Recording. Turn slowly through a full circle, then press Stop recording.');
+    onFrames(video, token, makeFrameHandler(video));
+  }
+
+  function cancelCountdown() {
+    state.token++;
+    state.phase = 'idle';
+    el.countdown.hidden = true;
+    setStatus('');
+    setUi();
+  }
+
+  /* ---------- sources: file and camera ---------- */
+
+  function loadFile(file) {
+    if (state.phase !== 'idle' || state.demoRun) return;
+    if (file.type && file.type.indexOf('video/') !== 0) {
+      setStatus('That file is not a video. Choose an MP4, MOV or WebM file.', 'error');
+      return;
+    }
+    if (state.camOn) {
+      stopCamera();
+      state.mode = 'file';
+      const r = document.querySelector('input[name="mode"][value="file"]');
+      if (r) r.checked = true;
+    }
+    if (state.url) URL.revokeObjectURL(state.url);
+    state.url = URL.createObjectURL(file);
+    state.fileName = file.name || 'Video';
+    state.hasVideo = false;
+    video.srcObject = null;
+    video.muted = true;
+    video.playbackRate = 1;
+    video.src = state.url;
+    video.load();
+    setStatus('Loading video…');
+    refreshSource();
+    setUi();
+  }
+
+  function stopCamera() {
+    if (state.stream) {
+      state.stream.getTracks().forEach((t) => t.stop());
+      state.stream = null;
+    }
+    state.camOn = false;
+    video.pause();
+    video.srcObject = null;
+    if (state.url) {
+      video.src = state.url;
+    } else {
+      video.removeAttribute('src');
+    }
+    video.load();
+  }
+
+  function cameraMessage(err) {
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') return 'Camera access was blocked. Allow the camera for this page in your browser settings, or scan a video file instead.';
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No camera was found on this device.';
+    if (name === 'NotReadableError') return 'The camera is being used by another app. Close it and try again.';
+    return 'The camera could not be started.';
+  }
+
+  async function toggleCamera() {
+    if (state.phase !== 'idle') return;
+    if (state.camOn) {
+      stopCamera();
+      refreshSource();
+      setUi();
+      setStatus('');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } }
+      });
+      state.stream = stream;
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+      state.camOn = true;
+      refreshSource();
+      setUi();
+      setStatus('Camera on. Press Start recording, then turn slowly in a full circle.');
+    } catch (err) {
+      if (state.stream) { state.stream.getTracks().forEach((t) => t.stop()); state.stream = null; }
+      setStatus(cameraMessage(err), 'error');
+      setUi();
+    }
+  }
+
+  function setMode(mode) {
+    if (state.phase !== 'idle' || state.demoRun || mode === state.mode) return;
+    if (state.mode === 'camera') stopCamera();
+    state.mode = mode;
+    refreshSource();
+    setUi();
+    setStatus('');
+  }
+
+  /* ---------- demo ---------- */
+
+  function buildDemoTexture() {
+    const W = 1800, H = 600;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#e9c9a8');
+    bg.addColorStop(1, '#c98f67');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+
+    g.strokeStyle = 'rgba(60,30,10,.4)';
+    g.fillStyle = 'rgba(60,30,10,.8)';
+    g.lineWidth = 2;
+    g.font = '600 24px ui-monospace, Menlo, Consolas, monospace';
+    g.textBaseline = 'top';
+    for (let d = 0; d < 360; d += 15) {
+      const x = (d / 360) * W;
+      const major = d % 45 === 0;
+      g.beginPath();
+      g.moveTo(x, 0);
+      g.lineTo(x, major ? 52 : 26);
+      g.stroke();
+      if (major) g.fillText(d + '°', x + 6, 56);
+    }
+
+    const cx = W / 2;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.lineWidth = 7;
+    g.strokeStyle = '#2a1608';
+    g.fillStyle = '#b97f57';
+    [W * 0.25, W * 0.75].forEach((x) => {
+      g.beginPath();
+      g.ellipse(x, 300, 34, 70, 0, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    });
+    g.fillStyle = '#ffffff';
+    [-60, 60].forEach((dx) => {
+      g.beginPath();
+      g.ellipse(cx + dx, 230, 28, 19, 0, 0, Math.PI * 2);
+      g.fill();
+    });
+    g.fillStyle = '#2a1608';
+    [-60, 60].forEach((dx) => {
+      g.beginPath();
+      g.arc(cx + dx, 230, 10, 0, Math.PI * 2);
+      g.fill();
+    });
+    g.beginPath();
+    g.moveTo(cx - 95, 185); g.lineTo(cx - 30, 174);
+    g.moveTo(cx + 30, 174); g.lineTo(cx + 95, 185);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(cx, 262); g.lineTo(cx - 14, 340); g.lineTo(cx + 14, 340);
+    g.stroke();
+    g.beginPath();
+    g.arc(cx, 378, 72, 0.15 * Math.PI, 0.85 * Math.PI);
+    g.stroke();
+    demoTex = c;
+  }
+
+  function drawDemoFrame(rot) {
+    const cv = el.demoCanvas;
+    const g = cv.getContext('2d');
+    const W = cv.width, H = cv.height;
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#1d2b36');
+    bg.addColorStop(1, '#10171d');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+    const cx = W / 2, R = 150, top = 40, ch = 280;
+    const TW = demoTex.width, TH = demoTex.height;
+    for (let x = Math.ceil(cx - R); x < Math.floor(cx + R); x++) {
+      const sN = Math.max(-1, Math.min(1, (x + 0.5 - cx) / R));
+      let u = (Math.asin(sN) + rot) / (2 * Math.PI);
+      u -= Math.floor(u);
+      g.drawImage(demoTex, Math.min(TW - 1, Math.floor(u * TW)), 0, 1, TH, x, top, 1, ch);
+    }
+    const sh = g.createLinearGradient(cx - R, 0, cx + R, 0);
+    sh.addColorStop(0, 'rgba(0,0,0,.55)');
+    sh.addColorStop(0.35, 'rgba(0,0,0,0)');
+    sh.addColorStop(0.65, 'rgba(0,0,0,0)');
+    sh.addColorStop(1, 'rgba(0,0,0,.55)');
+    g.fillStyle = sh;
+    g.fillRect(cx - R, top, 2 * R, ch);
+  }
+
+  function runDemo(perTick, reason) {
+    if (state.phase !== 'idle' || state.demoRun) return;
+    if (!demoTex) buildDemoTexture();
+    const token = ++state.token;
+    const cv = el.demoCanvas;
+    state.demoReady = true;
+    refreshSource();
+    prepareStrip(cv.height);
+    state.demoRun = true;
+    state.kind = 'demo';
+    state.repeated = 0;
+    state.t0 = performance.now();
+    state.elapsed = 0;
+    el.fallback.hidden = true;
+    setStatus('Running the demo…');
+    setUi();
+    let i = 0;
+    const tick = () => {
+      if (token !== state.token) return;
+      for (let k = 0; k < perTick && i < DEMO_FRAMES; k++, i++) {
+        drawDemoFrame((i / DEMO_FRAMES) * Math.PI * 2);
+        addColumn(cv, cv.width, cv.height, 0);
+      }
+      queuePaint();
+      if (i < DEMO_FRAMES) requestAnimationFrame(tick);
+      else finishScan(reason);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  /* ---------- saving ---------- */
+
+  function anchorDownload(blob) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'face-unwrap.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { URL.revokeObjectURL(url); }, 4000);
+  }
+
+  function showFallback(blob) {
+    if (fallbackUrl) URL.revokeObjectURL(fallbackUrl);
+    fallbackUrl = URL.createObjectURL(blob);
+    el.fallbackImg.src = fallbackUrl;
+    el.fallback.hidden = false;
+  }
+
+  async function savePng() {
+    if (state.kind !== 'scan' || state.n < 2 || state.phase !== 'idle') return;
+    const blob = await new Promise((resolve) => { el.out.toBlob(resolve, 'image/png'); });
+    if (!blob) { setStatus('The browser could not create the PNG. Try a shorter scan.', 'error'); return; }
+    if (downloads) {
+      try {
+        await downloads.save({ filename: 'face-unwrap.png', data: blob });
+        setStatus('Saved face-unwrap.png.');
+        return;
+      } catch (err) {
+        if (err && err.code === 'declined') return;
+      }
+    } else if (!framed) {
+      anchorDownload(blob);
+      return;
+    }
+    showFallback(blob);
+  }
+
+  /* ---------- wiring ---------- */
+
+  video.addEventListener('loadedmetadata', () => {
+    if (state.stream) { refreshSource(); setUi(); return; }
+    if (!state.url) return;
+    if (!video.videoWidth) {
+      state.hasVideo = false;
+      setStatus('This browser could not read the picture in that video. Try an MP4 (H.264) file.', 'error');
+    } else {
+      state.hasVideo = true;
+      if (state.phase === 'idle') setStatus('Ready. Check the slit line, then press Scan video.');
+    }
+    refreshSource();
+    setUi();
+  });
+
+  video.addEventListener('error', () => {
+    if (state.stream || !state.url) return;
+    state.hasVideo = false;
+    setStatus("This browser can't play that video. Try an MP4 (H.264) or WebM file.", 'error');
+    refreshSource();
+    setUi();
+  });
+
+  video.addEventListener('ended', () => {
+    if (state.phase === 'scanning' && state.mode === 'file') finishScan('ended');
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (state.phase !== 'scanning' || state.mode !== 'file') return;
+    if (document.hidden) video.pause();
+    else video.play().catch(() => {});
+  });
+
+  window.addEventListener('pagehide', () => { if (state.stream) stopCamera(); });
+
+  function onPick(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) loadFile(f);
+  }
+  el.fileInput.addEventListener('change', onPick);
+  el.recordInput.addEventListener('change', onPick);
+
+  el.frame.addEventListener('dragover', (e) => { e.preventDefault(); el.frame.classList.add('drag'); });
+  el.frame.addEventListener('dragleave', () => { el.frame.classList.remove('drag'); });
+  el.frame.addEventListener('drop', (e) => {
+    e.preventDefault();
+    el.frame.classList.remove('drag');
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) loadFile(f);
+  });
+
+  document.querySelectorAll('input[name="mode"]').forEach((r) => {
+    r.addEventListener('change', () => { if (r.checked) setMode(r.value); });
+  });
+
+  el.camBtn.addEventListener('click', toggleCamera);
+
+  el.slit.addEventListener('input', () => {
+    state.slit = parseFloat(el.slit.value) / 100;
+    updateSlitUi();
+  });
+  el.speed.addEventListener('change', () => { state.speed = parseFloat(el.speed.value) || 1; });
+
+  el.scanBtn.addEventListener('click', () => {
+    if (state.phase === 'countdown') cancelCountdown();
+    else if (state.phase === 'scanning') finishScan('stopped');
+    else if (state.mode === 'camera') startCameraScan();
+    else startFileScan();
+  });
+
+  el.mirror.addEventListener('change', () => {
+    state.mirror = el.mirror.checked;
+    paint();
+  });
+  el.saveBtn.addEventListener('click', savePng);
+  el.demoBtn.addEventListener('click', () => { runDemo(8, 'replay'); });
+
+  try {
+    if (window.claude && typeof window.claude.use === 'function') {
+      window.claude.use('downloads').then((ns) => { downloads = ns; }, () => {});
+    }
+  } catch (e) { /* the page works without it */ }
+
+  /* ---------- start ---------- */
+
+  buildDemoTexture();
+  state.demoReady = true;
+  refreshSource();
+  setUi();
+  runDemo(100, 'initial');
+})();
+</script>
+</body></html>
